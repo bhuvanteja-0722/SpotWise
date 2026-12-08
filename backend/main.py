@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import Request as UrlRequest, urlopen
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -23,12 +28,21 @@ from .transit_sources import sources_for_city
 MAX_UPLOAD_BYTES = int(os.getenv("SPOTWISE_MAX_UPLOAD_MB", "50")) * 1024 * 1024
 MAX_UPLOAD_ROWS = int(os.getenv("SPOTWISE_MAX_UPLOAD_ROWS", "100000"))
 _cassandra_cluster = None
+_geocode_cache: dict[str, tuple[float, dict]] = {}
+_geocode_lock = threading.Lock()
+_last_geocode_request = 0.0
 CITY_LEVEL_AREA_ALIASES = {
     "bengaluru": {"bengaluru", "bangalore", "banglore"},
     "mumbai": {"mumbai", "bombay"},
     "chennai": {"chennai", "madras"},
     "kolkata": {"kolkata", "calcutta"},
     "delhi ncr": {"delhi ncr", "delhi", "new delhi"},
+}
+MAP_CITY_CENTERS = {
+    "ahmedabad": (23.0225, 72.5714), "bengaluru": (12.9716, 77.5946),
+    "chennai": (13.0827, 80.2707), "delhi ncr": (28.6139, 77.2090),
+    "hyderabad": (17.3850, 78.4867), "kolkata": (22.5726, 88.3639),
+    "mumbai": (19.0760, 72.8777), "pune": (18.5204, 73.8567),
 }
 ALLOWED_CATEGORIES = {
     "footfall", "competition", "traffic", "parking", "transit",
@@ -245,6 +259,91 @@ def areas(city: str = Query(min_length=2, max_length=90), session: Session = Dep
     city_labels = CITY_LEVEL_AREA_ALIASES.get(city.strip().casefold(), {city.strip().casefold()})
     values = {area for area in values if area.strip().casefold() not in city_labels}
     return {"city": city, "areas": sorted(values, key=str.casefold)}
+
+
+@app.get("/api/v1/map/location", tags=["maps"])
+def map_location(query: str = Query(min_length=2, max_length=180)):
+    """Resolve an explicitly submitted market search through public Nominatim."""
+    global _last_geocode_request
+    key = " ".join(query.casefold().split())
+    now = time.monotonic()
+    cached = _geocode_cache.get(key)
+    if cached and now - cached[0] < 86_400:
+        return cached[1]
+    with _geocode_lock:
+        now = time.monotonic()
+        cached = _geocode_cache.get(key)
+        if cached and now - cached[0] < 86_400:
+            return cached[1]
+        remaining = 1.05 - (now - _last_geocode_request)
+        if remaining > 0:
+            raise HTTPException(status_code=429, detail="Map lookup is limited to one request per second. Wait a moment and try again.")
+        params = urlencode({"q": query, "format": "jsonv2", "limit": 1, "countrycodes": "in"})
+        geocoder_url = os.getenv("SPOTWISE_MAP_GEOCODER_URL", "https://nominatim.openstreetmap.org/search").rstrip("?")
+        request = UrlRequest(
+            f"{geocoder_url}?{params}",
+            headers={"User-Agent": "SpotWise/1.0 (https://github.com/bhuvanteja-0722/SpotWise)"},
+        )
+        _last_geocode_request = now
+        try:
+            with urlopen(request, timeout=8) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except (URLError, TimeoutError, json.JSONDecodeError):
+            # Keep the map useful when the public geocoder is temporarily unavailable.
+            # This is explicitly a city-center fallback, never an area-level estimate.
+            city = query.rsplit(",", 2)[-2].strip().casefold() if "," in query else key
+            aliases = {"bangalore": "bengaluru", "new delhi": "delhi ncr", "delhi": "delhi ncr"}
+            city = aliases.get(city, city)
+            center = MAP_CITY_CENTERS.get(city)
+            if center is None:
+                raise HTTPException(status_code=503, detail="Map search is unavailable. Open the selected place in an external map search.")
+            payload = {"latitude": center[0], "longitude": center[1], "label": f"{city.title()} city center", "precision": "city_center_fallback"}
+            _geocode_cache[key] = (time.monotonic(), payload)
+            return payload
+        if not result:
+            raise HTTPException(status_code=404, detail="No map location matched. Try adding a neighborhood or nearby landmark.")
+        place = result[0]
+        payload = {"latitude": float(place["lat"]), "longitude": float(place["lon"]), "label": place.get("display_name", query), "precision": "geocoded"}
+        if len(_geocode_cache) > 512:
+            _geocode_cache.clear()
+        _geocode_cache[key] = (time.monotonic(), payload)
+        return payload
+
+
+@app.get("/api/v1/map/observations", tags=["maps"])
+def map_observations(
+    city: str = Query(min_length=2, max_length=90),
+    latitude: float = Query(ge=-90, le=90),
+    longitude: float = Query(ge=-180, le=180),
+    radius_km: float = Query(default=1, gt=0, le=50),
+    session: Session = Depends(get_session),
+    account: Account = Depends(signed_in_account),
+):
+    """Return only the signed-in account's geocoded rows for map markers."""
+    import math
+    latitude_margin = radius_km / 110.574
+    longitude_margin = radius_km / (111.320 * max(abs(math.cos(math.radians(latitude))), 0.01))
+    rows = session.scalars(
+        select(Observation).join(SignalBatch, Observation.batch_id == SignalBatch.id).where(
+            func.lower(Observation.city) == city.casefold(),
+            SignalBatch.owner_id == account.id,
+            Observation.latitude.between(latitude - latitude_margin, latitude + latitude_margin),
+            Observation.longitude.between(longitude - longitude_margin, longitude + longitude_margin),
+        ).order_by(Observation.id.desc()).limit(1000)
+    )
+    return {"city": city, "features": [
+        {
+            "latitude": row.latitude,
+            "longitude": row.longitude,
+            "category": row.category,
+            "name": row.name or row.detail or row.metric,
+            "detail": row.detail,
+            "value": row.value,
+            "unit": row.unit,
+            "observed_at": row.observed_at.isoformat() if row.observed_at else None,
+        }
+        for row in rows
+    ]}
 
 
 @app.post("/api/v1/workforce/salary-estimate", tags=["workforce"])

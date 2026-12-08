@@ -1,6 +1,6 @@
 (() => {
   const $ = (selector, root = document) => root.querySelector(selector);
-  const state = { analysis: null, studies: [], dashboard: null, sources: null, areas: [], account: null };
+  const state = { analysis: null, studies: [], dashboard: null, sources: null, areas: [], account: null, mapCenter: null, mapFeatures: [], mapQuery: '', mapPrecision: '', mapLabel: '' };
   const bootStartedAt = performance.now();
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const number = (value, digits = 0) => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: digits });
@@ -12,6 +12,174 @@
     return `₹${Math.round(amount).toLocaleString('en-IN')}`;
   };
   const localTime = (value) => value ? new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+
+  const cityCenters = {
+    Ahmedabad: [23.0225, 72.5714], Bengaluru: [12.9716, 77.5946], Chennai: [13.0827, 80.2707],
+    'Delhi NCR': [28.6139, 77.2090], Hyderabad: [17.3850, 78.4867], Kolkata: [22.5726, 88.3639],
+    Mumbai: [19.0760, 72.8777], Pune: [18.5204, 73.8567],
+  };
+
+  const marketMap = window.L ? L.map('marketMap', { scrollWheelZoom: false, zoomControl: true }).setView([20.5937, 78.9629], 4) : null;
+  const mapTiles = marketMap ? L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
+  }).addTo(marketMap) : null;
+  let radiusCircle = null;
+  let markerLayer = null;
+  let lookupTimer = null;
+  let centerMarker = null;
+
+  async function refreshMapFeatures() {
+    state.mapFeatures = [];
+    if (!state.mapCenter || !state.account) return;
+    try {
+      const radius = Number($('#mapRadius').value) || 1;
+      const markerQuery = new URLSearchParams({ city: $('#citySelect').value, latitude: state.mapCenter.latitude, longitude: state.mapCenter.longitude, radius_km: radius });
+      const result = await api(`/api/v1/map/observations?${markerQuery}`);
+      state.mapFeatures = result.features || [];
+    } catch (_) { /* Public map still works without signed-in personal map data. */ }
+  }
+
+  if (marketMap) marketMap.on('click', async (event) => {
+    state.mapCenter = { latitude: event.latlng.lat, longitude: event.latlng.lng };
+    state.mapQuery = selectedPlace();
+    state.mapPrecision = 'manual_pin';
+    state.mapLabel = '';
+    await refreshMapFeatures();
+    renderMapMarkers();
+    $('#mapLocationTitle').textContent = `Pinned location · ${$('#citySelect').value}`;
+    $('#mapStatus').textContent = state.account
+      ? 'Map pin set. Your geocoded account records within the selected radius are shown; click again to move the pin.'
+      : 'Map pin set. Sign in to show your imported records in this radius; click again to move the pin.';
+    $('#openMapLink').href = `https://www.openstreetmap.org/?mlat=${event.latlng.lat}&mlon=${event.latlng.lng}#map=15/${event.latlng.lat}/${event.latlng.lng}`;
+  });
+
+  function selectedPlace() {
+    return [$('#areaSelect').value.trim(), $('#citySelect').value, 'India'].filter(Boolean).join(', ');
+  }
+
+  function signalPrice(value, unit, assumeCurrency = false) {
+    const normalizedUnit = String(unit || '').toLowerCase();
+    const amount = assumeCurrency || /inr|rupee|rs\.?|₹/.test(normalizedUnit) ? money(value) : number(value, 1);
+    return `${amount}${unit ? ` / ${unit}` : ''}`;
+  }
+
+  function updateMapContext() {
+    if (!$('#mapCompetitorSearch')) return;
+    const city = $('#citySelect').value || '';
+    const area = $('#areaSelect').value.trim();
+    const business = $('#businessSelect').value || 'business';
+    const place = [area, city].filter(Boolean).join(', ') || 'India';
+    const defaultTitle = area ? `${area} · ${city}` : `${city} · citywide`;
+    $('#mapLocationTitle').textContent = state.mapCenter
+      ? state.mapPrecision === 'city_center_fallback' ? `${city} · approximate city center` : state.mapPrecision === 'manual_pin' ? `Pinned location · ${city}` : `${area || city} · located map`
+      : cityCenters[city] ? `${city} · city center preview` : defaultTitle;
+    const mapsUrl = (query) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    $('#mapCompetitorSearch').href = mapsUrl(`${business} near ${place}`);
+    $('#mapRentSearch').href = `https://www.google.com/search?q=${encodeURIComponent(`${business} commercial space for rent ${place}`)}`;
+    $('#mapTransitSearch').href = mapsUrl(`metro bus station parking near ${place}`);
+    if (!state.analysis || !city) return;
+    const imported = state.dashboard?.uploaded_signals?.categories || {};
+    const localities = city.toLowerCase() === 'mumbai' ? (state.analysis.rentals?.localities || []) : [];
+    const rent = localities.find((item) => item.name.toLowerCase() === area.toLowerCase()) || null;
+    const cityMedian = state.analysis.rentals?.medianMonthlyRent;
+    if (imported.rent) {
+      $('#mapRentValue').textContent = signalPrice(imported.rent.median, imported.rent.unit, true);
+      $('#mapRentSource').textContent = `Your imported rent signal · ${area || 'citywide'} · ${number(imported.rent.record_count)} records. Check the uploaded source for property type and date.`;
+    } else if (rent) {
+      $('#mapRentValue').textContent = money(rent.medianMonthlyRent);
+      $('#mapRentSource').textContent = `${rent.name} residential listing median · Mumbai · 2023 · not a commercial rent quote.`;
+    } else if (city.toLowerCase() === 'mumbai' && cityMedian != null) {
+      $('#mapRentValue').textContent = money(cityMedian);
+      $('#mapRentSource').textContent = `Mumbai residential listing median · 2023 · ${number(state.analysis.rentals.validRentCount)} usable records · not a commercial rent quote.`;
+    } else {
+      $('#mapRentValue').textContent = 'No local price data';
+      $('#mapRentSource').textContent = `No rent dataset is loaded for ${city}. Search current listings or use a local commercial quote.`;
+    }
+    const living = imported.cost_of_living;
+    $('#mapCostValue').textContent = living ? signalPrice(living.median, living.unit) : 'No local data';
+    $('#mapCostSource').textContent = living
+      ? `Your imported cost signal · ${area || 'citywide'} · ${number(living.record_count)} records. Verify the measure and observation date.`
+      : 'Import a local cost dataset to show this signal.';
+  }
+
+  function updateMapScenario() {
+    if (!$('#mapScenarioFixed') || !$('#inputRent')) return;
+    const rent = Number($('#inputRent').value) || 0;
+    const payroll = (Number($('#inputStaff').value) || 0) * (Number($('#inputPay').value) || 0);
+    const other = Number($('#inputOther').value) || 0;
+    $('#mapScenarioRent').textContent = money(rent);
+    $('#mapScenarioPayroll').textContent = money(payroll);
+    $('#mapScenarioOther').textContent = money(other);
+    $('#mapScenarioFixed').textContent = money(rent + payroll + other);
+  }
+
+  function mapDistanceKm(a, b) {
+    const radians = (value) => value * Math.PI / 180;
+    const dLat = radians(b.latitude - a.latitude);
+    const dLon = radians(b.longitude - a.longitude);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(radians(a.latitude)) * Math.cos(radians(b.latitude)) * Math.sin(dLon / 2) ** 2;
+    return 6371.0088 * 2 * Math.asin(Math.sqrt(h));
+  }
+
+  function renderMapMarkers() {
+    if (!marketMap || !state.mapCenter) return;
+    if (markerLayer) marketMap.removeLayer(markerLayer);
+    markerLayer = L.layerGroup();
+    const radius = Number($('#mapRadius').value) || 1;
+    const colors = { competition: '#d0f36b', transit: '#6cd8b0', parking: '#73b9ff', traffic: '#ffc26f', footfall: '#ed8bd2', rent: '#ff927f', worker_supply: '#a99aff', salary: '#f5c76a', cost_of_living: '#e6d879' };
+    const visible = state.mapFeatures.filter((feature) => mapDistanceKm(state.mapCenter, feature) <= radius);
+    visible.forEach((feature) => {
+      const details = [feature.detail, Number.isFinite(Number(feature.value)) ? `${number(feature.value, 1)} ${feature.unit || ''}` : '', feature.observed_at ? localTime(feature.observed_at) : ''].filter(Boolean).map(escapeHtml).join(' · ');
+      const popup = `<b>${escapeHtml(feature.name || feature.category)}</b><br>${escapeHtml(feature.category.replaceAll('_', ' '))}${details ? `<br><small>${details}</small>` : ''}`;
+      L.circleMarker([feature.latitude, feature.longitude], { radius: 7, color: '#101610', weight: 2, fillColor: colors[feature.category] || '#c5f16b', fillOpacity: .95, bubblingMouseEvents: false }).bindPopup(popup).addTo(markerLayer);
+    });
+    if (centerMarker) marketMap.removeLayer(centerMarker);
+    centerMarker = L.circleMarker([state.mapCenter.latitude, state.mapCenter.longitude], { radius: 9, color: '#111810', weight: 3, fillColor: '#ffffff', fillOpacity: 1, bubblingMouseEvents: false })
+      .bindPopup(state.mapPrecision === 'city_center_fallback' ? 'Approximate city center · click your exact location on the map' : 'Selected map center').addTo(markerLayer);
+    markerLayer.addTo(marketMap);
+    if (radiusCircle) marketMap.removeLayer(radiusCircle);
+    radiusCircle = L.circle([state.mapCenter.latitude, state.mapCenter.longitude], { radius: radius * 1000, color: '#c5f16b', weight: 1, fillColor: '#c5f16b', fillOpacity: .055, dashArray: '5 7' }).addTo(marketMap);
+    const bounds = radiusCircle.getBounds();
+    marketMap.fitBounds(bounds, { padding: [18, 18], maxZoom: 15 });
+    $('#mapCoverageBadge').textContent = visible.length ? `${number(visible.length)} LOCAL MAP RECORD${visible.length === 1 ? '' : 'S'} · ${radius} KM` : `NO IMPORTED RECORDS · ${radius} KM`;
+    if (state.mapPrecision === 'city_center_fallback') $('#mapStatus').textContent = `The area lookup service is unavailable. Showing the approximate ${$('#citySelect').value} center; click your exact area on the map to set a pin.`;
+    else if (!visible.length && !state.account) $('#mapStatus').textContent = `Map centered on ${state.mapLabel || $('#citySelect').value}. Sign in to view your private, geocoded dataset markers; otherwise use the nearby searches.`;
+    else if (!visible.length) $('#mapStatus').textContent = `Map centered on ${state.mapLabel || $('#citySelect').value}. No geocoded records from your account fall within this radius; open the nearby searches for external context.`;
+    else $('#mapStatus').textContent = `${number(visible.length)} of your imported, geocoded records are within ${radius} km of ${state.mapLabel || 'the selected point'}. Select a marker to inspect its record.`;
+  }
+
+  async function locateSelectedArea() {
+    if (!marketMap) {
+      $('#mapStatus').textContent = 'The map library could not load. Use the Open map link or the nearby searches.';
+      return;
+    }
+    const button = $('#mapSearchButton');
+    const place = selectedPlace();
+    button.disabled = true;
+    $('#mapLoading').hidden = false;
+    $('#mapStatus').textContent = 'Looking up this area…';
+    try {
+      const location = await api(`/api/v1/map/location?query=${encodeURIComponent(place)}`);
+      state.mapCenter = location;
+      state.mapQuery = place;
+      state.mapPrecision = location.precision || 'geocoded';
+      state.mapLabel = location.label || place;
+      $('#mapLocationTitle').textContent = state.mapPrecision === 'city_center_fallback'
+        ? `${$('#citySelect').value} · approximate city center`
+        : `${$('#areaSelect').value.trim() || $('#citySelect').value} · located map`;
+      await refreshMapFeatures();
+      $('#openMapLink').href = `https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=15/${location.latitude}/${location.longitude}`;
+      renderMapMarkers();
+      clearTimeout(lookupTimer);
+      lookupTimer = setTimeout(() => marketMap.invalidateSize(), 80);
+    } catch (error) {
+      $('#mapStatus').textContent = error.message;
+    } finally {
+      button.disabled = false;
+      $('#mapLoading').hidden = true;
+    }
+  }
 
   async function api(path, options = {}) {
     const response = await fetch(path, options);
@@ -140,13 +308,24 @@
   document.querySelectorAll('.nav-link').forEach((link) => link.addEventListener('click', () => {
     document.querySelectorAll('.nav-link').forEach((item) => item.classList.remove('active'));
     link.classList.add('active');
+    if (link.hash === '#market-map') setTimeout(() => marketMap?.invalidateSize(), 120);
   }));
+  const activateCurrentSection = () => {
+    const active = [...document.querySelectorAll('.nav-link')].find((link) => link.hash === window.location.hash);
+    if (!active) return;
+    document.querySelectorAll('.nav-link').forEach((link) => link.classList.toggle('active', link === active));
+    if (active.hash === '#market-map') setTimeout(() => marketMap?.invalidateSize(), 120);
+  };
+  window.addEventListener('hashchange', activateCurrentSection);
+  activateCurrentSection();
   document.querySelectorAll('[data-scroll]').forEach((link) => link.addEventListener('click', () => document.querySelector(link.dataset.scroll)?.scrollIntoView({ behavior: 'smooth' })));
 
   async function start() {
     try {
       await loadAccount();
       await refreshMarkets();
+      $('#mapSearchButton').addEventListener('click', locateSelectedArea);
+      $('#mapRadius').addEventListener('change', async () => { if (state.mapCenter) { await refreshMapFeatures(); renderMapMarkers(); } });
       setApiStatus(true, 'Connected to FastAPI and the SpotWise database');
       updateSelectionSummary();
       $('#citySelect').addEventListener('change', async () => {
@@ -248,6 +427,25 @@
     const marketNote = city.toLowerCase() === 'mumbai' ? 'Rent here is residential asking-price context only.' : 'No rent file for this market; enter a local commercial quote.';
     $('#selectionSummary').textContent = `${business} · ${area}, ${city}. ${marketNote} ${areaNote}.`;
     $('#marketCrumb').textContent = city;
+    updateMapContext();
+    const place = selectedPlace();
+    if (state.mapQuery && state.mapQuery !== place) {
+      state.mapQuery = '';
+      state.mapCenter = null;
+      state.mapFeatures = [];
+      state.mapLabel = '';
+      if (radiusCircle && marketMap) marketMap.removeLayer(radiusCircle);
+      if (markerLayer && marketMap) marketMap.removeLayer(markerLayer);
+      $('#mapStatus').textContent = 'Market changed. Locate this area to refresh the map and local markers.';
+      $('#mapCoverageBadge').textContent = 'OPEN MAP · LOCAL RECORDS ONLY';
+    }
+    const cityCenter = cityCenters[$('#citySelect').value];
+    if (cityCenter && !state.mapQuery && marketMap) {
+      marketMap.setView(cityCenter, 11);
+      $('#mapLocationTitle').textContent = `${$('#citySelect').value} · city center preview`;
+      $('#mapStatus').textContent = 'Previewing the city center. Locate this area for a precise search, or click the map to place your own pin.';
+      $('#openMapLink').href = `https://www.openstreetmap.org/?mlat=${cityCenter[0]}&mlon=${cityCenter[1]}#map=11/${cityCenter[0]}/${cityCenter[1]}`;
+    }
   }
 
   async function refreshAreas() {
@@ -349,6 +547,7 @@
     renderWorkforce(cityData(data, city), $('#businessSelect').value);
     renderMobility(city, railData(data, city), response.transit_sources || []);
     renderSignals(response.uploaded_signals, area);
+    updateMapContext();
     updateScenario();
   }
 
@@ -706,6 +905,7 @@
     verdict.className = `result-verdict ${surplus >= 0 ? 'positive' : 'negative'}`;
     verdict.textContent = surplus >= 0 ? `At these assumptions, gross profit covers fixed monthly costs by ${money(surplus)}.` : `At these assumptions, sales fall short of fixed costs by ${money(Math.abs(surplus))}.`;
     localStorage.setItem('spotwise-scenario', JSON.stringify({ rent, staff, pay, other, ticket, margin: margin * 100, customers }));
+    updateMapScenario();
   }
 
   const importForm = $('#importForm');

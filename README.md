@@ -120,6 +120,16 @@ python3 run.py
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The API is at `/api/v1`; interactive API docs are at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). The default database file is `data/spotwise.db` and is ignored by Git. The website and API run on the same origin, so no browser API key or CORS setup is needed.
 
+### Market map and price context
+
+The Market map uses Leaflet with OpenStreetMap tiles. Choose a city and optional neighborhood, then select **Locate this area** to search the map. If the area lookup service is unavailable, the map falls back to a clearly labeled approximate city-center view; click the map to place your own pin before interpreting the radius. It draws a radius around the selected point and, when signed in, shows only geocoded observations imported into that account within the selected radius. The marker categories come from that account's imported competition, transit, parking, traffic, footfall, rent, wage, and cost files; SpotWise does not download a live competitor census or live footfall feed. Nearby business, commercial-rent, and transit/parking actions open external map or web searches for research leads.
+
+Area lookup is an explicit search through the public OpenStreetMap Nominatim service. It is cached in the running API process for 24 hours, limited to at most one uncached lookup per second, and is not used for autocomplete or bulk geocoding. Public Nominatim is capacity-limited; for a public multi-user deployment, use a provider or self-hosted Nominatim-compatible endpoint and cache/rate-limit across workers. Set `SPOTWISE_MAP_GEOCODER_URL` in `.env` to change the endpoint. See the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) and [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/). Maps include required OpenStreetMap attribution.
+
+The price panel separates **evidence** from **scenario inputs**. An imported local rent or cost-of-living category is shown with its median and record count. If no local rent upload exists, the app can show the included Mumbai residential listing median (2023), clearly labeled as residential context rather than a commercial quote. Other markets show no local rent price until you import evidence. Payroll and fixed costs reflect your editable assumptions; maps search results are leads, not verified price quotes. SpotWise does not infer real estate prices from Google Maps or claim that a business listing contains rent. External Google Maps search links do not require a key; no Google Maps API is configured.
+
+The interface uses Leaflet from its CDN and Google Fonts (DM Sans and Manrope, with IBM Plex Mono for figures); the map needs an internet connection. If the map library, geocoder, or tile service is unavailable, use the external search links or open the area directly in OpenStreetMap. Keep this project-level geocoder setting pointed to a compatible endpoint; do not put a private credential in browser code.
+
 Run the backend workflow regression checks with `python3 -m unittest discover -s tests -v`. They use a disposable SQLite database and exercise imports, cleaning, city scoping, transit feeds, salary/category models, scoring, studies, and API validation.
 
 Or run the app in a container with `docker compose up --build`; the `data` directory is mounted so the SQLite database persists across container restarts.
@@ -133,6 +143,8 @@ For a different database, set `DATABASE_URL`. SQLite is the default for a single
 | `GET /api/v1/health` | Backend, database, and analysis-data status |
 | `GET /api/v1/markets` | Available markets and business types |
 | `GET /api/v1/areas?city=Mumbai` | Rental neighborhoods plus uploaded areas |
+| `GET /api/v1/map/location?query=Andheri%20West,%20Mumbai` | User-triggered map lookup; cached and rate-limited Nominatim-compatible search |
+| `GET /api/v1/map/observations?city=Mumbai` | Geocoded marker data limited to the signed-in account |
 | `GET /api/v1/dashboard?city=Mumbai&area=Powai` | Kaggle aggregates, market context, and matching local signals |
 | `GET /api/v1/signals?city=Mumbai&area=Powai&radius_km=1&latitude=19.1&longitude=72.8` | Local imported signal aggregates and radius filtering |
 | `GET /api/v1/data-sources` | Kaggle sources and locally imported batches |
