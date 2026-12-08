@@ -78,14 +78,37 @@
     $('#mapCompetitorSearch').href = mapsUrl(`${business} near ${place}`);
     $('#mapRentSearch').href = `https://www.google.com/search?q=${encodeURIComponent(`${business} commercial space for rent ${place}`)}`;
     $('#mapTransitSearch').href = mapsUrl(`metro bus station parking near ${place}`);
+    const citySlug = ({ Bengaluru: 'bangalore', Bangalore: 'bangalore', Mumbai: 'mumbai', Delhi: 'delhi', 'Delhi NCR': 'delhi', Hyderabad: 'hyderabad', Chennai: 'chennai', Pune: 'pune', Kolkata: 'kolkata', Ahmedabad: 'ahmedabad', Jaipur: 'jaipur' })[city] || city.toLowerCase().trim().replaceAll(/[^a-z0-9]+/g, '-');
+    const location = area ? `${area}, ${city}` : city;
+    const portalLinks = [
+      { name: 'NoBroker', url: `https://www.nobroker.in/commercial-properties-for-rent-in-${citySlug}_${citySlug}` },
+      { name: '99acres', url: `https://www.99acres.com/search/property/rent/${citySlug}?keyword=${encodeURIComponent(location)}&res_com=C&preference=R` },
+      { name: 'MagicBricks', url: `https://www.magicbricks.com/commercial-property-for-rent-in-${citySlug}-pppfr?cityName=${encodeURIComponent(city)}` },
+      { name: 'Square Yards', url: `https://www.squareyards.com/rent/commercial-properties-for-rent-in-${citySlug}` },
+      { name: 'OLX', url: `https://www.olx.in/rent-shops-offices-commercial-space_c1731/q-commercial-shop-rent-${encodeURIComponent(location)}` },
+    ];
+    $('#rentPortalLinks').innerHTML = `<small>LISTINGS · OPEN EACH PORTAL TO VERIFY</small><div>${portalLinks.map((portal) => `<a href="${portal.url}" target="_blank" rel="noopener noreferrer">${portal.name} ↗</a>`).join('')}</div>`;
     if (!state.analysis || !city) return;
     const imported = state.dashboard?.uploaded_signals?.categories || {};
     const localities = city.toLowerCase() === 'mumbai' ? (state.analysis.rentals?.localities || []) : [];
     const rent = localities.find((item) => item.name.toLowerCase() === area.toLowerCase()) || null;
+    const commercial = ['bengaluru', 'bangalore'].includes(city.toLowerCase()) ? state.analysis.commercialRentBenchmarks : null;
+    const normalizeArea = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalizedArea = normalizeArea(area);
+    const commercialRent = commercial?.records.find((item) => {
+      const marketName = normalizeArea(item.market);
+      return normalizedArea && (marketName.includes(normalizedArea) || normalizedArea.includes(marketName));
+    });
     const cityMedian = state.analysis.rentals?.medianMonthlyRent;
     if (imported.rent) {
       $('#mapRentValue').textContent = signalPrice(imported.rent.median, imported.rent.unit, true);
       $('#mapRentSource').textContent = `Your imported rent signal · ${area || 'citywide'} · ${number(imported.rent.record_count)} records. Check the uploaded source for property type and date.`;
+    } else if (commercialRent) {
+      $('#mapRentValue').textContent = `₹${number(commercialRent.rentInrPerSqFtMonth)} / sq ft / mo`;
+      $('#mapRentSource').textContent = `${commercialRent.market} · Bengaluru · ${commercial.period} · ground-floor vanilla store asking rent on carpet area. Source: Cushman & Wakefield.`;
+    } else if (commercial) {
+      $('#mapRentValue').textContent = area ? 'No benchmark for this area' : 'Select a tracked Bengaluru street';
+      $('#mapRentSource').textContent = `The ${commercial.period} source covers ${commercial.records.length} named prime high streets. Choose one of the listed streets below or enter a current local quote.`;
     } else if (rent) {
       $('#mapRentValue').textContent = money(rent.medianMonthlyRent);
       $('#mapRentSource').textContent = `${rent.name} residential listing median · Mumbai · 2023 · not a commercial rent quote.`;
@@ -95,6 +118,13 @@
     } else {
       $('#mapRentValue').textContent = 'No local price data';
       $('#mapRentSource').textContent = `No rent dataset is loaded for ${city}. Search current listings or use a local commercial quote.`;
+    }
+    const officeIndex = state.analysis.commercialOfficeRentIndex;
+    if (officeIndex) {
+      const cityValue = officeIndex.cityIndex?.[city];
+      const indexNumber = (value) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+      $('#officeRentIndexValue').textContent = cityValue ? `${indexNumber(cityValue)} · ${city}` : `${indexNumber(officeIndex.indiaIndex)} · India`;
+      $('#officeRentIndexNote').textContent = `${officeIndex.period} · Grade A/A+ offices · index, not rent amount · base ${officeIndex.basePeriod} = 100`;
     }
     const living = imported.cost_of_living;
     $('#mapCostValue').textContent = living ? signalPrice(living.median, living.unit) : 'No local data';
@@ -424,7 +454,11 @@
     const area = $('#areaSelect').value || 'Citywide';
     const business = $('#businessSelect').value || 'Choose a business';
     const areaNote = state.areas.length ? `${number(state.areas.length)} neighborhood suggestion${state.areas.length === 1 ? '' : 's'}` : 'No preset neighborhoods in the data yet; type one and add matching local evidence';
-    const marketNote = city.toLowerCase() === 'mumbai' ? 'Rent here is residential asking-price context only.' : 'No rent file for this market; enter a local commercial quote.';
+    const marketNote = city.toLowerCase() === 'mumbai'
+      ? 'Rent here is residential asking-price context only.'
+      : ['bengaluru', 'bangalore'].includes(city.toLowerCase())
+        ? 'Q3 2026 prime high-street asking rents are available for 12 Bengaluru streets.'
+        : 'No local rent file for this market; enter a local commercial quote.';
     $('#selectionSummary').textContent = `${business} · ${area}, ${city}. ${marketNote} ${areaNote}.`;
     $('#marketCrumb').textContent = city;
     updateMapContext();
@@ -457,7 +491,10 @@
     // A slower response for a previously selected city must never replace the
     // neighborhood list for the city currently visible in the selector.
     if (requestId !== refreshAreas.requestId || city !== $('#citySelect').value) return;
-    state.areas = result.areas;
+    const benchmarkAreas = ['bengaluru', 'bangalore'].includes(city.toLowerCase())
+      ? state.analysis?.commercialRentBenchmarks?.records.map((item) => item.market) || []
+      : [];
+    state.areas = [...new Set([...result.areas, ...benchmarkAreas])].sort((a, b) => a.localeCompare(b));
     renderAreaSuggestions();
     $('#areaSelect').value = current;
     hideAreaSuggestions();
@@ -519,31 +556,52 @@
     const city = response.selected_city;
     const area = response.selected_area;
     const hasLocalRent = city.toLowerCase() === 'mumbai';
-    $('#rentalRecords').textContent = hasLocalRent ? number(data.rentals.recordCount) : '—';
-    $('#rentalRecordsLabel').textContent = hasLocalRent ? 'Mumbai rental listings · 2023' : 'No rent dataset for this city';
+    const streetRent = city.toLowerCase() === 'bengaluru' || city.toLowerCase() === 'bangalore' ? data.commercialRentBenchmarks : null;
+    const rentValues = streetRent?.records.map((row) => row.rentInrPerSqFtMonth).sort((a, b) => a - b) || [];
+    const streetMedian = rentValues.length ? (rentValues[Math.floor((rentValues.length - 1) / 2)] + rentValues[Math.ceil((rentValues.length - 1) / 2)]) / 2 : null;
+    $('#rentalRecords').textContent = hasLocalRent ? number(data.rentals.recordCount) : streetRent ? `${number(streetRent.records.length)} streets` : '—';
+    $('#rentalRecordsLabel').textContent = hasLocalRent ? 'Mumbai residential listings · 2023' : streetRent ? `Bengaluru retail rents · ${streetRent.period}` : 'No rent dataset for this city';
     $('#jobRecords').textContent = number(data.jobs.recordCount);
     $('#railRecords').textContent = number(data.rail.recordCount);
     $('#generatedAt').textContent = `AGGREGATES BUILT ${data.generatedAt}`;
-    $('#marketRent').textContent = city.toLowerCase() === 'mumbai' ? money(data.rentals.medianMonthlyRent) : 'Mumbai data only';
-    $('#validRentCount').textContent = hasLocalRent ? `${number(data.rentals.validRentCount)} listings` : 'Mumbai only';
-    $('#validAreaCount').textContent = hasLocalRent ? `${number(data.rentals.validAreaCount)} listings` : 'Mumbai only';
-    $('#rentSectionTitle').textContent = hasLocalRent ? 'Where the rent lands.' : 'Local rent evidence needed.';
-    $('#rentSectionDescription').textContent = hasLocalRent
+    $('#marketRent').textContent = hasLocalRent ? money(data.rentals.medianMonthlyRent) : streetRent ? `₹${number(streetMedian)} / sq ft / month` : 'No local data';
+    $('#validRentCount').textContent = hasLocalRent ? `${number(data.rentals.validRentCount)} listings` : streetRent ? `${number(streetRent.records.length)} streets` : 'No dataset';
+    $('#validAreaCount').textContent = hasLocalRent ? `${number(data.rentals.validAreaCount)} listings` : streetRent ? 'Carpet area' : 'No dataset';
+    $('#rentCountLabel').textContent = streetRent ? 'Tracked high streets' : 'Listings with usable rent';
+    $('#rentAreaLabel').textContent = streetRent ? 'Area basis' : 'Rent per sq. ft. coverage';
+    $('#rentChartTitle').textContent = streetRent ? 'Street asking rent per sq. ft.' : 'Median monthly asking rent';
+    $('#rentUnit').textContent = streetRent ? 'INR / sq ft / month' : 'INR / month';
+    $('#rentChartFoot').innerHTML = `<i class="lime-dot"></i> ${streetRent ? 'Quoted high-street asking rent' : 'Median rent per listing'}`;
+    $('#rentInsightBadge').textContent = streetRent ? `BENGALURU · ${streetRent.period}` : hasLocalRent ? 'MUMBAI ONLY' : 'NO LOCAL DATA';
+    $('#rentInsightLabel').textContent = streetRent ? 'Median across 12 tracked streets' : 'Median monthly asking rent';
+    $('#rentSectionTitle').textContent = hasLocalRent || streetRent ? 'Where the rent lands.' : 'Local rent evidence needed.';
+    $('#rentSectionDescription').textContent = streetRent
+      ? `Prime Bengaluru high-street asking rents for ground-floor vanilla stores, on carpet area; ${streetRent.period}.`
+      : hasLocalRent
       ? 'Neighborhood-level residential asking rents derived from listed properties in Mumbai.'
       : `No neighborhood-level rent dataset is loaded for ${city}. Enter a current commercial quote; Mumbai residential rents do not apply here.`;
-    $('#rentSourceBadge').textContent = 'MUMBAI ONLY · 2023 SNAPSHOT';
-    $('#rentPanelEyebrow').textContent = hasLocalRent ? 'MUMBAI LOCALITY COMPARISON' : 'NO LOCAL RENT DATA';
-    $('#rentInsightNote').textContent = hasLocalRent
+    $('#rentSourceBadge').textContent = streetRent ? `CUSHMAN & WAKEFIELD · ${streetRent.period}` : 'MUMBAI ONLY · 2023 SNAPSHOT';
+    $('#rentPanelEyebrow').textContent = streetRent ? 'BENGALURU HIGH-STREET COMPARISON' : hasLocalRent ? 'MUMBAI LOCALITY COMPARISON' : 'NO LOCAL RENT DATA';
+    $('#rentInsightNote').textContent = streetRent
+      ? 'Reported asking rates for selected prime streets, not signed lease prices or typical neighborhood rents. Check current availability and the specific unit.'
+      : hasLocalRent
       ? 'This source contains residential listings, not commercial leases. Use it for rough neighborhood context, not a shop or cafe rent quote.'
       : `This dataset only covers Mumbai residential listings. It is not shown as a rent estimate for ${city}. Enter a local commercial quote in the planner.`;
-    $('#rentWarning').hidden = !hasLocalRent;
-    $('#rentCoverage').textContent = city.toLowerCase() === 'mumbai'
+    $('#rentWarning').hidden = !hasLocalRent && !streetRent;
+    $('#rentWarning').innerHTML = streetRent
+      ? `<span>!</span><div><b>Prime high-street sample.</b><br>${streetRent.period} figures are asking rates for ground-floor vanilla stores; they may not match your unit or current offer.</div>`
+      : '<span>!</span><div><b>Asking prices can be noisy.</b><br>Listings may be duplicated, stale, or atypical; locality is inferred from the title.</div>';
+    $('#rentCoverage').textContent = streetRent
+      ? `${streetRent.records.length} high streets · collected through ${new Date(streetRent.collectedThrough).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
+      : city.toLowerCase() === 'mumbai'
       ? `${number(data.rentals.localities.length)} localities · ${number(data.rentals.validRentCount)} valid rent rows`
       : 'Mumbai-only rental file · selected city has no rent observations';
-    $('#plannerRentHint').textContent = city.toLowerCase() === 'mumbai'
+    $('#plannerRentHint').textContent = streetRent
+      ? 'Use the benchmark as INR per sq. ft. per month context. Calculate a unit quote with the actual carpet area and verify it with the landlord; do not enter the benchmark directly as monthly total rent.'
+      : city.toLowerCase() === 'mumbai'
       ? 'Select a Mumbai rent bar above to use its residential listing median as a starting reference.'
       : `No rental observations for ${city} are included. Replace the starting value with a current commercial rent quote.`;
-    renderRents(data.rentals, city);
+    renderRents(data, city);
     renderWorkforce(cityData(data, city), $('#businessSelect').value);
     renderMobility(city, railData(data, city), response.transit_sources || []);
     renderSignals(response.uploaded_signals, area);
@@ -569,8 +627,26 @@
     return data.rail.cities.find((item) => item.name.toLowerCase() === city.toLowerCase());
   }
 
-  function renderRents(rentals, city) {
+  function renderRents(data, city) {
     const chart = $('#rentChart');
+    const rentals = data.rentals;
+    const commercial = ['bengaluru', 'bangalore'].includes(city.toLowerCase()) ? data.commercialRentBenchmarks : null;
+    if (commercial) {
+      chart.classList.remove('rent-chart-empty');
+      const records = commercial.records;
+      const max = Math.max(...records.map((item) => item.rentInrPerSqFtMonth), 1);
+      chart.innerHTML = records.map((item) => {
+        const height = Math.max(7, Math.round(item.rentInrPerSqFtMonth / max * 100));
+        return `<button class="rent-column" type="button" aria-label="Select ${escapeHtml(item.market)}, asking rent ${number(item.rentInrPerSqFtMonth)} rupees per square foot per month" data-market="${escapeHtml(item.market)}"><span class="rent-amount">₹${number(item.rentInrPerSqFtMonth)}</span><span class="rent-bar" style="height:${height}%"></span><span class="rent-locality">${escapeHtml(item.market)}</span></button>`;
+      }).join('');
+      $('#rentCoverage').textContent = `${records.length} high streets · ${commercial.period} · data through ${new Date(commercial.collectedThrough).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+      document.querySelectorAll('.rent-column[data-market]').forEach((button) => button.addEventListener('click', () => {
+        $('#areaSelect').value = button.dataset.market;
+        $('#areaSelect').dispatchEvent(new Event('change', { bubbles: true }));
+        $('#market-map').scrollIntoView({ behavior: 'smooth' });
+      }));
+      return;
+    }
     if (city.toLowerCase() !== 'mumbai') {
       chart.classList.add('rent-chart-empty');
       chart.innerHTML = `<div class="rent-empty-state"><b>No local rent listings available</b>Mumbai-only residential asking rents are hidden for ${escapeHtml(city)}. Add a current commercial lease quote to compare local feasibility.</div>`;
@@ -691,7 +767,11 @@
           ? 'Mumbai residential listings; rent and area values summarized by locality inferred from listing titles.'
           : source.key === 'jobs'
             ? 'India job postings; city matching, role groups, INR salary summaries, and skill tag counts.'
-            : 'Historical Indian train timetable; station names and unique train IDs matched to cities.';
+            : source.key === 'bengaluru_retail_rents'
+              ? 'Prime Bengaluru high-street asking rents for ground-floor vanilla stores; ₹/sq. ft. per month, carpet-area basis.'
+            : source.key === 'office_rent_index'
+              ? 'Quarterly Grade A/A+ office rental index. Values are index points, not monthly rent or shop-rent estimates.'
+              : 'Historical Indian train timetable; station names and unique train IDs matched to cities.';
         return `<article class="source-card"><div class="source-card-head"><h4>${escapeHtml(source.name)}</h4><span class="source-year">${escapeHtml(source.lastUpdated)}</span></div><p>${details}</p><a href="${escapeHtml(source.url)}" target="_blank" rel="noreferrer">Open dataset ↗</a><span class="source-license">${escapeHtml(source.license)} · ${escapeHtml(source.records)} source rows</span></article>`;
       });
       $('#sourceList').innerHTML = sourceCards.join('');

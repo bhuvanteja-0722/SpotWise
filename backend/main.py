@@ -256,6 +256,8 @@ def areas(city: str = Query(min_length=2, max_length=90), session: Session = Dep
         )))
     if city.casefold() == "mumbai":
         values.update(item["name"] for item in data.get("rentals", {}).get("localities", []))
+    if city.casefold() in {"bengaluru", "bangalore"}:
+        values.update(item["market"] for item in data.get("commercialRentBenchmarks", {}).get("records", []))
     city_labels = CITY_LEVEL_AREA_ALIASES.get(city.strip().casefold(), {city.strip().casefold()})
     values = {area for area in values if area.strip().casefold() not in city_labels}
     return {"city": city, "areas": sorted(values, key=str.casefold)}
@@ -631,7 +633,7 @@ def compare_studies(body: StudyComparison, session: Session = Depends(get_sessio
 def coverage(city: str = Query(default="Mumbai", min_length=1, max_length=90), session: Session = Depends(get_session), data: dict = Depends(get_data), account: Account | None = Depends(optional_account)):
     # A category uploaded for a different city must never make this city's card appear covered.
     source_options = {
-        "Commercial rent": ("Commercial property research and commercial lease benchmarks", "https://www.iimb.ac.in/reri/", "Office lease indices can provide broad context; they are not current neighborhood retail asking rents."),
+        "Commercial rent": ("Cushman & Wakefield Bengaluru Retail MarketBeat · Q3 2026", "https://assets.cushmanwakefield.com/-/media/cw/marketbeat-pdfs/2026/q3/apac-and-gc/bengaluru-retail-q3-2026.pdf?rev=50b06e88da194a1993c7f4776a06ec74", "12 prime Bengaluru high-street asking-rent benchmarks are included for ground-floor vanilla stores, on carpet-area basis. The source report's market data was collected through 25 September 2026. They do not cover all neighborhoods or unit types. NoBroker, 99acres, MagicBricks, Square Yards, and OLX listing searches are linked in the map panel, but portal listings are not ingested by SpotWise. The CPRI-O office index is shown separately as broad market context."),
         "Footfall": ("City mobility data portals and licensed pedestrian counts", "https://delhi.transportstack.in/data-services", "Some city feeds expose station or hourly counts with approval. No free, current neighborhood-wide feed was verified for all selected cities."),
         "Business competition": ("Overture Maps Places", "https://docs.overturemaps.org/guides/places/", "Global geocoded place listings, released monthly. Filter and deduplicate; listings are not a complete or verified live competitor census."),
         "Road traffic": ("IUDX and city open-data traffic feeds", "https://catalogue.iudx.org.in/", "Catalogues include city traffic resources; data availability, freshness, and access differ by city."),

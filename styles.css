@@ -87,12 +87,21 @@ h1, h2, h3, .brand-name, .panel h3, .setup-heading b, .section-heading h2, .work
 .price-evidence-row b { color: var(--text); text-align: right; font: 600 11px 'IBM Plex Mono', monospace; }
 .price-evidence > .price-evidence-row { border: 0; padding: 4px 0 7px; }
 .price-evidence > small, .price-assumptions > small { display: block; margin-top: 7px; color: var(--quiet); font-size: 9px; line-height: 1.55; }
+.office-index-row { margin: 8px 0; padding: 9px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.office-index-row > span, .office-index-row > small { display: block; color: var(--muted); font-size: 9px; line-height: 1.5; }
+.office-index-row > b { display: block; margin: 4px 0; color: var(--lime); font: 600 16px 'IBM Plex Mono', monospace; }
+.office-index-row > a { display: inline-block; margin-top: 5px; color: var(--lime); font-size: 9px; text-decoration: none; }
 .price-assumptions > .panel-eyebrow { display: block; margin-bottom: 5px; }
 .price-total { margin-top: 2px; border: 0; }
 .price-total b { color: var(--lime); font-size: 12px; }
 .map-search-links { display: grid; gap: 1px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .map-search-links a { display: flex; justify-content: space-between; padding: 10px 2px; color: var(--sub); font-size: 10px; }
 .map-search-links a span { color: var(--lime); }
+.rent-portals { padding: 8px 2px 10px; border-top: 1px solid var(--line); }
+.rent-portals > small { display: block; margin-bottom: 7px; color: var(--muted); font: 600 8px/1.4 var(--mono); letter-spacing: .1em; }
+.rent-portals > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.rent-portals > div a { padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--sub); font-size: 9px; }
+.rent-portals > div a:hover { border-color: var(--lime); color: var(--lime); text-decoration: none; }
 .map-price-note { padding: 11px 12px; border-left: 2px solid var(--amber); background: color-mix(in srgb, var(--amber) 6%, var(--panel)); }
 .map-price-note b { color: var(--amber); font-size: 10px; }
 .map-price-note p { margin: 4px 0 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
